@@ -81,7 +81,7 @@ For a specified gage, downloads USGS data and plots current year flow in the con
 
 MRGCD_gage.R
 
-For a specified MRGCD gage identifier, downloads 30-minute MRGCD-USBR Middle Rio Grande archive data and plots current year flow in the context of historical percentile bands and the period-of-record median. Prompts for a high-flow cutoff value to mask spurious readings before aggregating to daily mean flow. Always downloads current data from USBR rather than using a local cache.
+For a specified MRGCD gage identifier, downloads 30-minute MRGCD-USBR Middle Rio Grande archive data and plots current year flow in the context of historical percentile bands and the period-of-record median. Prompts for a high-flow cutoff value to mask spurious readings before aggregating to daily mean flow. Always downloads current data from USBR rather than using a local cache. Has offline tests (tests/testthat/test-mrgcd.R) covering the file parsing and the daily-mean calculation.
 
 flow_threshold.r
 

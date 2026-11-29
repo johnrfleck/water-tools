@@ -142,19 +142,23 @@ message(sprintf("Masked %d readings above %g cfs.", masked_count, cutoff_value))
 
 # Aggregate 30-minute readings to daily means. Require at least half of the
 # expected daily readings so sparse days do not distort the historical record.
-dailyStreamflow <- gage_readings %>%
-  group_by(Date) %>%
-  summarize(
-    valid_count = sum(!is.na(discharge_cfs)),
-    flow = mean(discharge_cfs, na.rm = TRUE),
-    .groups = "drop"
-  ) %>%
-  mutate(
-    flow = if_else(valid_count >= 24, flow, NA_real_),
-    Year = year(Date),
-    DayOfYear = yday(Date)
-  ) %>%
-  filter(!is.na(flow))
+aggregate_mrgcd_daily <- function(gage_readings, min_valid_readings = 24) {
+  gage_readings %>%
+    group_by(Date) %>%
+    summarize(
+      valid_count = sum(!is.na(discharge_cfs)),
+      flow = mean(discharge_cfs, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      flow = if_else(valid_count >= min_valid_readings, flow, NA_real_),
+      Year = year(Date),
+      DayOfYear = yday(Date)
+    ) %>%
+    filter(!is.na(flow))
+}
+
+dailyStreamflow <- aggregate_mrgcd_daily(gage_readings)
 
 if (nrow(dailyStreamflow) == 0) {
   stop("No daily flow data remained after applying the cutoff.")
