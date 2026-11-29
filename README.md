@@ -56,6 +56,7 @@ Reusable utility functions for USGS stream gage and groundwater analysis. All to
 **Groundwater Functions:**
 - `suggest_gw_options()` - Auto-discover available groundwater data at a site
 - `fetch_gw_series()` - Retrieve groundwater levels (daily or manual measurements)
+- `plot_well()` / `fetch_well_series()` / `plot_well_series()` - Site number in, combined daily + hand-measurement graph out
 - Normalizers for handling different USGS groundwater data formats
 
 **Visualization:** Standard colors, themes, attribution (with GitHub link), month labels
@@ -93,11 +94,7 @@ For a specified gage, downloads USGS data and displays annual flow in thousand a
 
 general_groundwater.R
 
-Interactive tool for retrieving and visualizing groundwater level data from the USGS Water Data API. Auto-discovers available data types at each site and prompts user for preferences. Supports two modes:
-- **daily_only** (default): Daily values showing depth below land surface
-- **manual_only**: Manual field measurements
-
-Features automatic date range detection, period-of-record display, loess smoothing overlay, and standardized visualization matching other water-tools. Saves both PNG graphics and CSV data files. Uses utilities library for consistent data fetching and visualization standards.
+Give it any USGS well (site) number and it makes a graph: `plot_well("350534106354703")`, or just `source("general_groundwater.R")` in RStudio and answer the prompts. It checks what the well has, picks one kind of measurement (depth below land surface if available, otherwise a water-level elevation, so depths and elevations never share an axis), then overlays daily values as a line and hand-measured values as dots (dots appear only on dates with no daily value). Depth graphs have the y axis flipped so deeper water plots lower. Optional arguments: `start_date`, `end_date`, `source = "auto" | "daily" | "field"`, and `pcode` to force a parameter code. Saves a PNG to `./graphics` and a CSV to `./data`. The helpers (`plot_well`, `fetch_well_series`, `plot_well_series`) live in `usgs_gage_utils.r`.
 
 gage_daily_five_year_boxplot.r
 

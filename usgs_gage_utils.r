@@ -431,6 +431,196 @@ fetch_gw_series <- function(site_no,
   ts %>% arrange(date_time)
 }
 
+# General well graph -----------------------------------------------------
+#
+# Plain language: these helpers let you give ANY well's site number and get one
+# graph. They look at what the well has (hand measurements, daily values, or
+# both), choose one kind of measurement ("parameter code") so depths and
+# elevations never share an axis, then draw daily values as a line and hand
+# measurements as dots.
+
+# Parameter codes that are depths below the land surface (deeper = lower water)
+.gw_depth_pcodes <- "72019"
+
+# Axis labels for each groundwater parameter code
+.gw_pcode_labels <- c(
+  "72019" = "Depth to water below land surface (ft)",
+  "62610" = "Water level above NGVD 1929 (ft)",
+  "62611" = "Water level above NAVD 1988 (ft)",
+  "62614" = "Water level above mean sea level (ft)"
+)
+
+#' Choose which parameter code to graph
+#'
+#' Looks at the availability table from suggest_gw_options() and picks one
+#' parameter code. Depth (72019) wins if the well has it, then the elevation
+#' codes in the order of `.gw_preferred_pcodes`. A user-supplied `pcode`
+#' overrides the choice.
+#'
+#' @param availability Tibble from suggest_gw_options()$availability
+#' @param source One of "auto", "daily", "field": limits which rows count
+#' @param pcode Optional character. Force this parameter code
+#' @return Character parameter code, or NA_character_ if nothing fits
+pick_gw_pcode <- function(availability, source = c("auto", "daily", "field"),
+                          pcode = NULL) {
+  source <- match.arg(source)
+  if (!nrow(availability)) return(NA_character_)
+  keep <- switch(source,
+    auto  = c("dv", "gw"),
+    daily = "dv",
+    field = "gw"
+  )
+  have <- unique(availability$parm_cd[availability$data_type_cd %in% keep])
+  have <- have[!is.na(have)]
+  if (!is.null(pcode)) {
+    return(if (as.character(pcode) %in% have) as.character(pcode) else NA_character_)
+  }
+  pick <- intersect(.gw_preferred_pcodes, have)
+  if (length(pick)) pick[1] else NA_character_
+}
+
+#' Combine daily values and hand measurements into one tidy table
+#'
+#' Daily values win. Hand measurements are kept only on dates where there is
+#' no daily value, so the graph shows the whole history without doubling up.
+#'
+#' @param daily Tibble from .normalize_dv() (or empty)
+#' @param field Tibble from .normalize_gwl() (or empty)
+#' @return Tibble with date, value, source ("daily" or "field"), sorted by date
+combine_gw_sources <- function(daily, field) {
+  tidy <- function(df, label) {
+    if (is.null(df) || !nrow(df)) {
+      return(tibble(date = as.Date(character()), value = numeric(), source = character()))
+    }
+    tibble(date = df$date, value = df$depth_bls_ft, source = label)
+  }
+  d <- tidy(daily, "daily")
+  f <- tidy(field, "field")
+  f <- f[!f$date %in% d$date, ]
+  bind_rows(d, f) %>% arrange(date)
+}
+
+#' Fetch everything needed to graph one well
+#'
+#' @param site_no Character. USGS site number, e.g. "350534106354703"
+#' @param start_date,end_date Optional "YYYY-MM-DD". Blank means full record
+#' @param source "auto" (daily + hand measurements), "daily", or "field"
+#' @param pcode Optional parameter code to force (e.g. "62611")
+#' @return List: data (date, value, source), site_name, site_no, pcode,
+#'   is_depth (TRUE if the axis should be flipped), y_label
+fetch_well_series <- function(site_no, start_date = NULL, end_date = Sys.Date(),
+                              source = c("auto", "daily", "field"), pcode = NULL) {
+  source <- match.arg(source)
+  site_no <- sub("^[A-Za-z]+-", "", trimws(as.character(site_no)))
+  site_id <- usgs_site_id(site_no)
+
+  info <- suggest_gw_options(site_no)
+  use_pcode <- pick_gw_pcode(info$availability, source, pcode)
+  if (is.na(use_pcode)) {
+    stop("No groundwater data found for site ", site_no,
+         if (!is.null(pcode)) paste0(" with parameter code ", pcode) else "", ".")
+  }
+
+  avail <- info$availability[info$availability$parm_cd == use_pcode, ]
+  start_date <- as.character(start_date %||% "")
+  end_date <- as.character(end_date %||% "")
+  if (is.na(start_date) || start_date == "") {
+    start_date <- as.character(suppressWarnings(min(avail$begin_date, na.rm = TRUE)))
+  }
+  if (is.na(end_date) || end_date == "") {
+    end_date <- as.character(Sys.Date())
+  }
+  time_range <- c(start_date, end_date)
+
+  daily <- tibble()
+  if (source %in% c("auto", "daily") && any(avail$data_type_cd == "dv")) {
+    st <- intersect(.stat_priority, unique(na.omit(avail$stat_cd[avail$data_type_cd == "dv"])))
+    stat_use <- st[1] %||% .stat_priority[1]
+    dv <- trySuppress(read_waterdata_daily(
+      monitoring_location_id = site_id, parameter_code = use_pcode,
+      statistic_id = stat_use, time = time_range, skipGeometry = TRUE
+    ))
+    if (!inherits(dv, "try-error") && nrow(dv)) daily <- .normalize_dv(dv, use_pcode)
+  }
+
+  field <- tibble()
+  if (source %in% c("auto", "field") && any(avail$data_type_cd == "gw")) {
+    fm <- trySuppress(read_waterdata_field_measurements(
+      monitoring_location_id = site_id, parameter_code = use_pcode,
+      time = time_range, skipGeometry = TRUE
+    ))
+    if (!inherits(fm, "try-error") && nrow(fm)) field <- .normalize_gwl(fm)
+  }
+
+  dat <- combine_gw_sources(daily, field)
+  if (!nrow(dat)) stop("No groundwater data returned for site ", site_no, ".")
+
+  list(
+    data = dat,
+    site_name = fetch_site_name(site_no),
+    site_no = site_no,
+    pcode = use_pcode,
+    is_depth = use_pcode %in% .gw_depth_pcodes,
+    y_label = unname(.gw_pcode_labels[use_pcode])
+  )
+}
+
+#' Standard attribution text for well graphs
+standard_well_attribution <- function() {
+  "Source: USGS Water Data API\nJohn Fleck, Utton Center, University of New Mexico School of Law\nhttps://github.com/johnrfleck/water-tools"
+}
+
+#' Draw the well graph
+#'
+#' Daily values are a line, hand measurements are dots. Depth graphs have the
+#' axis flipped (deeper water plots lower); elevation graphs do not.
+#'
+#' @param well List from fetch_well_series()
+#' @return ggplot object
+plot_well_series <- function(well) {
+  dat <- well$data
+  years <- range(year(dat$date), na.rm = TRUE)
+  title <- paste0("Groundwater Levels at ", well$site_name,
+                  "\nUSGS well ", well$site_no, " | Period of record: ",
+                  years[1], " to ", years[2])
+
+  p <- ggplot(dat, aes(x = date, y = value)) +
+    geom_line(data = dat[dat$source == "daily", ], linewidth = 0.5, color = "steelblue4") +
+    geom_point(data = dat[dat$source == "field", ], size = 1.4, alpha = 0.8, color = "black") +
+    labs(title = title, x = standard_well_attribution(), y = well$y_label) +
+    theme_bw() +
+    theme(axis.title.x = element_text(size = 8, hjust = 0))
+  if (well$is_depth) p <- p + scale_y_reverse()
+  p
+}
+
+#' One call: site number in, graph out
+#'
+#' @param site_no Character. USGS well site number
+#' @param start_date,end_date Optional "YYYY-MM-DD" (blank = full record)
+#' @param source "auto" (default), "daily" or "field"
+#' @param pcode Optional parameter code to force
+#' @param save If TRUE, saves a PNG to ./graphics and a CSV to ./data
+#' @return Invisibly, the list from fetch_well_series() plus the plot
+plot_well <- function(site_no, start_date = NULL, end_date = Sys.Date(),
+                      source = c("auto", "daily", "field"), pcode = NULL,
+                      save = TRUE) {
+  well <- fetch_well_series(site_no, start_date, end_date, match.arg(source), pcode)
+  p <- plot_well_series(well)
+  print(p)
+  if (save) {
+    stamp <- format(Sys.time(), "%Y%m%d-%H%M%S")
+    base <- paste0("usgs_well_", well$site_no, "_", stamp)
+    dir.create("./graphics", showWarnings = FALSE)
+    dir.create("./data", showWarnings = FALSE)
+    ggsave(file.path("./graphics", paste0(base, ".png")), plot = p,
+           width = 9, height = 4.8, dpi = 160)
+    write.csv(well$data, file.path("./data", paste0(base, ".csv")), row.names = FALSE)
+    message("Saved ./graphics/", base, ".png and ./data/", base, ".csv")
+  }
+  invisible(c(well, list(plot = p)))
+}
+
 # Percentile Analysis ----------------------------------------------------
 
 #' Calculate Daily Percentiles
